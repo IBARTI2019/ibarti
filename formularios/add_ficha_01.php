@@ -1137,6 +1137,112 @@ AND codigo <> '$cod_ciudad' ORDER BY descripcion ASC ";
 				<td class="etiqueta">Usuario Mod. Ficha: </td>
 				<td><?php echo $us_mod; ?></td>
 			</tr>
+			<?php if ($metodo <> "agregar" && !empty($cod_ficha)) {
+				$sql_he_ctrl = "SELECT IFNULL(calc_he_auto, 'N') AS calc_he_auto,
+				                       IFNULL(dias_ciclo_he, 56) AS dias_ciclo_he,
+				                       IFNULL(max_horas_ciclo, 320.00) AS max_horas_ciclo
+				                  FROM control LIMIT 1";
+				$q_he_ctrl = $bd->consultar($sql_he_ctrl);
+				$r_he_ctrl = $bd->obtener_fila($q_he_ctrl, 0);
+				$he_auto_activo = isset($r_he_ctrl['calc_he_auto']) ? $r_he_ctrl['calc_he_auto'] : 'N';
+				$he_dias_ciclo  = isset($r_he_ctrl['dias_ciclo_he']) ? (int)$r_he_ctrl['dias_ciclo_he'] : 56;
+				$he_max_horas   = isset($r_he_ctrl['max_horas_ciclo']) ? (float)$r_he_ctrl['max_horas_ciclo'] : 320.00;
+
+				if ($he_auto_activo == 'S') {
+					$sql_he_f = "SELECT fec_inicio_ciclo FROM ficha WHERE cod_ficha = '$cod_ficha' LIMIT 1";
+					$q_he_f   = $bd->consultar($sql_he_f);
+					$r_he_f   = $bd->obtener_fila($q_he_f, 0);
+					$he_fec_inicio = (!empty($r_he_f['fec_inicio_ciclo']) && $r_he_f['fec_inicio_ciclo'] != '0000-00-00') ? $r_he_f['fec_inicio_ciclo'] : '';
+			?>
+			<tr>
+				<td height="8" colspan="4" align="center"><hr></td>
+			</tr>
+			<tr>
+				<td colspan="4" class="etiqueta_title" align="center">ESTATUS DE CICLO DE ASISTENCIA Y HORAS EXTRAS</td>
+			</tr>
+			<?php if (empty($he_fec_inicio)) { ?>
+			<tr>
+				<td class="etiqueta">Fecha Base Inicio Ciclo:</td>
+				<td colspan="3">Pendiente (Se asignar&aacute; autom&aacute;ticamente al registrar la primera asistencia)</td>
+			</tr>
+			<?php } else {
+				// Determinar fecha de referencia (mayor entre ultima apertura abierta del contrato y ultima asistencia del trabajador)
+				$sql_ref_ap = "SELECT MAX(ap.fec_diaria) AS max_fec
+				                 FROM asistencia_cierre ac
+				                 INNER JOIN asistencia_apertura ap ON ac.cod_as_apertura = ap.codigo
+				                WHERE ac.cod_contracto = '$cod_contracto' AND ac.status <> 'F'";
+				$q_ref_ap = $bd->consultar($sql_ref_ap);
+				$r_ref_ap = $bd->obtener_fila($q_ref_ap, 0);
+				$fec_ref_ap = !empty($r_ref_ap['max_fec']) ? $r_ref_ap['max_fec'] : '';
+
+				$sql_ref_as = "SELECT MAX(ap.fec_diaria) AS max_fec
+				                 FROM asistencia a
+				                 INNER JOIN asistencia_apertura ap ON a.cod_as_apertura = ap.codigo
+				                WHERE a.cod_ficha = '$cod_ficha'";
+				$q_ref_as = $bd->consultar($sql_ref_as);
+				$r_ref_as = $bd->obtener_fila($q_ref_as, 0);
+				$fec_ref_as = !empty($r_ref_as['max_fec']) ? $r_ref_as['max_fec'] : '';
+
+				$fec_ref = date('Y-m-d');
+				if (!empty($fec_ref_ap) && !empty($fec_ref_as)) {
+					$fec_ref = ($fec_ref_ap >= $fec_ref_as) ? $fec_ref_ap : $fec_ref_as;
+				} elseif (!empty($fec_ref_ap)) {
+					$fec_ref = $fec_ref_ap;
+				} elseif (!empty($fec_ref_as)) {
+					$fec_ref = $fec_ref_as;
+				}
+				if ($fec_ref < $he_fec_inicio) {
+					$fec_ref = $he_fec_inicio;
+				}
+
+				$he_dias_dif  = (int)((strtotime($fec_ref) - strtotime($he_fec_inicio)) / 86400);
+				$he_num_ciclo = ($he_dias_dif > 0) ? (int)floor($he_dias_dif / $he_dias_ciclo) : 0;
+				$he_ciclo_ini = date('Y-m-d', strtotime($he_fec_inicio . ' + ' . ($he_num_ciclo * $he_dias_ciclo) . ' days'));
+				$he_ciclo_fin = date('Y-m-d', strtotime($he_fec_inicio . ' + ' . (($he_num_ciclo + 1) * $he_dias_ciclo - 1) . ' days'));
+
+				$sql_he_sum = "SELECT IFNULL(SUM(CASE WHEN cc.cod_concepto IS NOT NULL THEN IFNULL(h.horas_trabajo, 0) ELSE 0 END), 0) AS horas_trabajadas,
+				                      IFNULL(SUM(IFNULL(a.hora_extra, 0)), 0) AS he_diurnas,
+				                      IFNULL(SUM(IFNULL(a.hora_extra_n, 0)), 0) AS he_nocturnas,
+				                      COUNT(CASE WHEN cc.cod_concepto IS NOT NULL THEN 1 END) AS dias_computados
+				                 FROM asistencia a
+				                 INNER JOIN asistencia_apertura ap ON a.cod_as_apertura = ap.codigo
+				                 INNER JOIN conceptos c ON a.cod_concepto = c.codigo
+				                 LEFT JOIN horarios h ON c.cod_horario = h.codigo
+				                 LEFT JOIN control_conceptos_he cc ON a.cod_concepto = cc.cod_concepto
+				                WHERE a.cod_ficha = '$cod_ficha'
+				                  AND ap.fec_diaria >= '$he_ciclo_ini'
+				                  AND ap.fec_diaria <= '$he_ciclo_fin'";
+				$q_he_sum = $bd->consultar($sql_he_sum);
+				$r_he_sum = $bd->obtener_fila($q_he_sum, 0);
+
+				$he_horas_trab  = (float)$r_he_sum['horas_trabajadas'];
+				$he_normales    = min($he_max_horas, $he_horas_trab);
+				$he_faltantes   = max(0, $he_max_horas - $he_horas_trab);
+				$he_diurnas     = (float)$r_he_sum['he_diurnas'];
+				$he_nocturnas   = (float)$r_he_sum['he_nocturnas'];
+				$he_dias_comp   = (int)$r_he_sum['dias_computados'];
+			?>
+			<tr>
+				<td class="etiqueta">Fecha Base Inicio Ciclo:</td>
+				<td><?php echo conversion($he_fec_inicio); ?></td>
+				<td class="etiqueta">Per&iacute;odo Ciclo Actual:</td>
+				<td><?php echo conversion($he_ciclo_ini) . ' al ' . conversion($he_ciclo_fin) . ' (' . $he_dias_ciclo . ' d&iacute;as)'; ?></td>
+			</tr>
+			<tr>
+				<td class="etiqueta">Horas Normales Acumuladas:</td>
+				<td><?php echo number_format($he_normales, 2) . ' / ' . number_format($he_max_horas, 2) . ' hrs'; ?></td>
+				<td class="etiqueta">Horas Faltantes para HE:</td>
+				<td><?php echo ($he_faltantes <= 0) ? '0.00 hrs (Umbral alcanzado)' : number_format($he_faltantes, 2) . ' hrs'; ?></td>
+			</tr>
+			<tr>
+				<td class="etiqueta">Horas Extras en Ciclo Actual:</td>
+				<td>Diurnas: <?php echo number_format($he_diurnas, 2); ?> hrs | Nocturnas: <?php echo number_format($he_nocturnas, 2); ?> hrs</td>
+				<td class="etiqueta">Turnos Computados en Ciclo:</td>
+				<td><?php echo $he_dias_comp; ?> d&iacute;a(s)</td>
+			</tr>
+			<?php } ?>
+			<?php } ?>
+			<?php } ?>
 			<tr>
 				<td height="8" colspan="4" align="center">
 					<hr>
